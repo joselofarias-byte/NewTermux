@@ -6,11 +6,11 @@ on:
       version_name:
         description: 'NewTermux versionName (SemVer)'
         required: true
-        default: '1.6.3-direct.1'
+        default: '1.6.2-direct.1'
       version_code:
         description: 'Monotonic Android versionCode'
         required: true
-        default: '202612101'
+        default: '29'
 permissions:
   contents: read
 
@@ -24,10 +24,10 @@ jobs:
     timeout-minutes: 120
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v6
 
       - name: Setup Java 17
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
