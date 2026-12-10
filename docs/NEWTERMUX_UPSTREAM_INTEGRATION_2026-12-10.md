@@ -100,5 +100,22 @@ CLS siempre visible (ignora el viejo toggle).
 ## Firma y publicación
 - `applicationId com.termux` sin cambios (actualización sobre instalación existente).
 - Firma permanente JolufaSoft vía secrets `NEWTERMUX_RELEASE_*` (rotación V3
-  sobre el testkey histórico, igual que releases direct previas).
-- Artefacto publicado en el repo privado `joselofarias-byte/JoseloFarias-Builds`.
+  sobre el testkey histórico, igual que releases direct previas), mediante el
+  workflow `direct_release.yml`.
+- Publicación prevista: release en el repo privado `joselofarias-byte/JoseloFarias-Builds`.
+
+## Estado al 2026-12-10 20:26 UTC — BLOQUEADO en CI (acción del usuario)
+
+- Código integrado y pusheado: `integration/upstream-20261210` @ `ac4c51a1`
+  (respaldo `backup/pre-newtermux-20261210` @ `48883611`; espejo
+  `feature/upstream-20261210` @ `ac4c51a1`).
+- GitHub Actions no acepta disparos en este repo: `workflow_dispatch` devuelve
+  HTTP 422 "Actions has been disabled for this repository" (20:12–20:26 UTC) y
+  el push a `feature/**` no generó runs. Último run registrado: 2026-10-06.
+  Los permisos por API figuran `enabled:true`; parece deshabilitación de
+  GitHub o límite de cuenta. Revisar Settings → Actions → General.
+- El token local de `gh` carece del scope `workflow` (solo `gist, read:org,
+  repo`): los bumps de actions quedaron en la rama local
+  `ci/actions-bump-20261210` (`0a0edbf2`) sin pushear. Requiere aprobar
+  `gh auth refresh -h github.com -s workflow` en `github.com/login/device`.
+- Informe completo entregado en `~/Downloads/NEWTERMUX_ESTADO_2026-12-10.md`.
