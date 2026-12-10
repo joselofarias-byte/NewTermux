@@ -53,6 +53,25 @@
             android:textSize="11sp"
             android:textStyle="bold" />
 
+        <!-- Primary quick action: paste clipboard and immediately send Enter.
+             Mandatory order required by product: COPIAR | PEGAR | CLS -->
+        <TextView
+            android:id="@+id/btn_paste_enter"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:layout_marginEnd="2dp"
+            android:background="@drawable/bg_package_button"
+            android:backgroundTint="@color/nt_quick_paste_enter"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:paddingStart="5dp"
+            android:paddingEnd="5dp"
+            android:text="@string/newtermux_toolbar_paste_enter"
+            android:textColor="@color/nt_on_surface"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
         <!-- Primary quick action: clear current terminal screen -->
         <TextView
             android:id="@+id/btn_clear_terminal"
@@ -67,24 +86,6 @@
             android:paddingStart="6dp"
             android:paddingEnd="6dp"
             android:text="CLS"
-            android:textColor="@color/nt_on_surface"
-            android:textSize="11sp"
-            android:textStyle="bold" />
-
-        <!-- Primary quick action: paste clipboard and immediately send Enter -->
-        <TextView
-            android:id="@+id/btn_paste_enter"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:layout_marginEnd="2dp"
-            android:background="@drawable/bg_package_button"
-            android:backgroundTint="@color/nt_quick_paste_enter"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center"
-            android:paddingStart="5dp"
-            android:paddingEnd="5dp"
-            android:text="@string/newtermux_toolbar_paste_enter"
             android:textColor="@color/nt_on_surface"
             android:textSize="11sp"
             android:textStyle="bold" />

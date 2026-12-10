@@ -39,14 +39,23 @@ import com.termux.terminal.TextStyle;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Properties;
+import java.util.Set;
 
 /** The {@link TerminalSessionClient} implementation that may require an {@link Activity} for its interface methods. */
 public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionClientBase {
 
     private final TermuxActivity mActivity;
 
-    private static final int MAX_SESSIONS = 8;
+    // Upstream caps sessions at 8. NewTermux supports operating with 10+
+    // simultaneous sessions, so the cap is raised to 16.
+    private static final int MAX_SESSIONS = 16;
+
+    /** Sessions the user chose to close that were killed but have not exited yet. */
+    private final Set<TerminalSession> mSessionsPendingClose =
+        Collections.synchronizedSet(new HashSet<>());
 
     private SoundPool mBellSoundPool;
 
@@ -162,6 +171,10 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
 
         int index = service.getIndexOfSession(finishedSession);
 
+        // The user chose Close on this session while it was still running: remove it now that
+        // the process has exited, whatever the exit status (SIGKILL gives -9).
+        boolean closeRequested = mSessionsPendingClose.remove(finishedSession);
+
         // For plugin commands that expect the result back, we should immediately close the session
         // and send the result back instead of waiting fo the user to press enter.
         // The plugin can handle/show errors itself.
@@ -173,7 +186,7 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
                 Logger.logVerbose(LOG_TAG, "The \"" + finishedSession.mSessionName + "\" session will be force finished automatically since result in pending.");
         }
 
-        if (mActivity.isVisible() && finishedSession != mActivity.getCurrentSession()) {
+        if (mActivity.isVisible() && finishedSession != mActivity.getCurrentSession() && !closeRequested) {
             // Show toast for non-current sessions that exit.
             // Verify that session was not removed before we got told about it finishing:
             if (index >= 0)
@@ -193,6 +206,7 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
             if (finishedSession.getExitStatus() == 0 ||
                 finishedSession.getExitStatus() == 130 ||
                 finishedSession.getExitStatus() == -9 ||
+                closeRequested ||
                 isPluginExecutionCommandWithPendingResult) {
                 removeFinishedSession(finishedSession);
             }
@@ -313,6 +327,16 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
         if (session == null) return;
 
         boolean changed = mActivity.getTerminalView().attachSession(session);
+
+        // Keep keyboard/focus and the visible screen bound to the newly selected
+        // session: after a tap on the session row, focus can sit on the row, and
+        // the terminal needs an explicit redraw once the new emulator is attached.
+        mActivity.getTerminalView().post(() -> {
+            if (mActivity.getTerminalView() != null && mActivity.getCurrentSession() == session) {
+                mActivity.getTerminalView().requestFocus();
+                mActivity.getTerminalView().onScreenUpdated();
+            }
+        });
 
         // We call the following even when the session is already being displayed since config may
         // be stale, like current session not selected or scrolled to.
@@ -470,24 +494,123 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
         return service.getTerminalSessionForHandle(sessionHandle);
     }
 
+    /**
+     * Close a session, killing its process first if it is still running.
+     *
+     * SIGKILL is asynchronous: the session counts as running until its process has been reaped,
+     * and {@code TermuxSession.finish()} ignores a running session. So a running session is only
+     * marked here and is removed in {@link #onSessionFinished} once it has exited. If the session
+     * being closed is the one on screen, a valid neighbour is selected immediately so the user
+     * never faces a blank or dead terminal while the process is being reaped.
+     */
+    public void closeSession(@NonNull TerminalSession session) {
+        if (session.isRunning()) {
+            boolean wasCurrent = session == mActivity.getCurrentSession();
+            mSessionsPendingClose.add(session);
+            session.finishIfRunning();
+            if (wasCurrent) {
+                TermuxService service = mActivity.getTermuxService();
+                if (service != null) {
+                    TerminalSession replacement = pickValidNeighbour(service, service.getIndexOfSession(session));
+                    if (replacement != null)
+                        setCurrentSession(replacement);
+                }
+            }
+        } else {
+            removeFinishedSession(session);
+        }
+    }
+
+    /**
+     * Pick a valid session to display after {@code closedIndex} left the list: the session that
+     * took its place, otherwise the previous one. Sessions pending close are skipped.
+     */
+    private TerminalSession pickValidNeighbour(TermuxService service, int closedIndex) {
+        int size = service.getTermuxSessionsSize();
+        if (size == 0) return null;
+
+        int start = closedIndex < 0 ? size - 1 : Math.min(closedIndex, size - 1);
+        for (int offset = 0; offset < size; offset++) {
+            int candidateIndex = start - offset;
+            if (candidateIndex < 0) candidateIndex += size;
+            TermuxSession candidate = service.getTermuxSession(candidateIndex);
+            if (candidate == null) continue;
+            TerminalSession terminalSession = candidate.getTerminalSession();
+            if (terminalSession != null && !mSessionsPendingClose.contains(terminalSession))
+                return terminalSession;
+        }
+        return null;
+    }
+
+    /**
+     * Guarantee that the terminal view shows a live session whenever one exists. Called whenever
+     * the session list changes (process exit, close, service callback): if the displayed session
+     * was removed, a valid neighbour is selected automatically instead of leaving a blank or
+     * finished screen. If no session remains and one was displayed, finish the activity.
+     */
+    public void ensureCurrentSessionValid() {
+        TermuxService service = mActivity.getTermuxService();
+        if (service == null) return;
+
+        TerminalSession current = mActivity.getCurrentSession();
+        int size = service.getTermuxSessionsSize();
+
+        if (size == 0) {
+            // Startup transient: nothing displayed yet and nothing to show. Only finish when a
+            // session was displayed, i.e. the last one was just removed.
+            if (current != null)
+                mActivity.finishActivityIfNotFinishing();
+            return;
+        }
+
+        if (current != null && service.getIndexOfSession(current) >= 0
+                && !mSessionsPendingClose.contains(current)) {
+            return;
+        }
+
+        TerminalSession replacement = pickValidNeighbour(service, service.getIndexOfSession(current));
+        if (replacement != null && replacement != current) {
+            setCurrentSession(replacement);
+        } else if (replacement == null && current != null && service.getIndexOfSession(current) < 0) {
+            mActivity.finishActivityIfNotFinishing();
+        }
+    }
+
     public void removeFinishedSession(TerminalSession finishedSession) {
         // Return pressed with finished session - remove it.
         TermuxService service = mActivity.getTermuxService();
         if (service == null) return;
 
-        int index = service.removeTermuxSession(finishedSession);
+        int index = service.getIndexOfSession(finishedSession);
+        boolean wasCurrent = finishedSession == mActivity.getCurrentSession();
+
+        // For a finished session this synchronously processes the result, which removes it from
+        // the service list through onTermuxSessionExited. A still-running session is ignored by
+        // TermuxSession.finish(); callers closing a running session must use closeSession().
+        service.removeTermuxSession(finishedSession);
+        mSessionsPendingClose.remove(finishedSession);
+        // Drop per-session monitor/capture state so a closed session cannot leave
+        // stale indicators behind for the session that replaces it.
+        AutoOutputCapture.finish(finishedSession);
+        TerminalTaskMonitor.forget(finishedSession);
 
         int size = service.getTermuxSessionsSize();
         if (size == 0) {
             // There are no sessions to show, so finish the activity.
             mActivity.finishActivityIfNotFinishing();
+            return;
+        }
+
+        if (wasCurrent || service.getIndexOfSession(mActivity.getCurrentSession()) < 0) {
+            TerminalSession replacement = pickValidNeighbour(service, index);
+            if (replacement != null)
+                setCurrentSession(replacement);
+            else
+                mActivity.finishActivityIfNotFinishing();
         } else {
-            if (index >= size) {
-                index = size - 1;
-            }
-            TermuxSession termuxSession = service.getTermuxSession(index);
-            if (termuxSession != null)
-                setCurrentSession(termuxSession.getTerminalSession());
+            // Closing a background session must not disturb the session on screen.
+            termuxSessionListNotifyUpdated();
+            mActivity.refreshTaskMonitor();
         }
     }
 

@@ -241,8 +241,10 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private final Runnable mTaskMonitorTicker = new Runnable() {
         @Override
         public void run() {
-            refreshTaskMonitor();
-            if (mIsVisible) mTaskMonitorHandler.postDelayed(this, 1000L);
+            // Only keep the 1s tick alive while a task is actually displayed for the
+            // current session; output-driven refreshes restart it when work resumes.
+            if (mIsVisible && refreshTaskMonitor())
+                mTaskMonitorHandler.postDelayed(this, 1000L);
         }
     };
 
@@ -558,7 +560,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         setVisible(R.id.btn_autocorrect_toggle, NewTermuxSettings.isShowAcButton(this));
         setVisible(R.id.btn_stt, NewTermuxSettings.isShowSttButton(this));
         setVisible(R.id.btn_packages_menu, NewTermuxSettings.isShowPackagesButton(this));
-        setVisible(R.id.btn_clear_terminal, NewTermuxSettings.isShowClearButton(this));
+        // COPIAR | PEGAR | CLS are permanently visible by product requirement, in both orientations.
+        setVisible(R.id.btn_clear_terminal, true);
         // Session previews are useful in portrait but consume most of the HONOR 200 height
         // in landscape, especially while the software keyboard is visible.
         setVisible(R.id.session_tabs_scroll,
@@ -1002,7 +1005,12 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (btnClear != null) {
             btnClear.setOnClickListener(v -> {
                 TerminalSession session = getCurrentSession();
-                if (session != null) {
+                if (session == null || !session.isRunning()) return;
+                if (session.getEmulator() != null && session.getEmulator().isAlternateBufferActive()) {
+                    // Interactive TUI (alt screen): never type a shell command into the app.
+                    // Ctrl+L asks the application to clear/redraw itself.
+                    session.write("\f");
+                } else {
                     session.write("clear\n");
                 }
             });
@@ -2038,9 +2046,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                 for (com.termux.shared.termux.shell.command.runner.terminal.TermuxSession item : current) {
                     TerminalSession terminal = item == null ? null : item.getTerminalSession();
                     if (terminal == null || terminal == keepSession) continue;
-                    terminal.finishIfRunning();
                     if (mTermuxTerminalSessionActivityClient != null)
-                        mTermuxTerminalSessionActivityClient.removeFinishedSession(terminal);
+                        mTermuxTerminalSessionActivityClient.closeSession(terminal);
                 }
                 if (mTermuxTerminalSessionActivityClient != null)
                     mTermuxTerminalSessionActivityClient.setCurrentSession(keepSession);
@@ -2079,9 +2086,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             .setMessage(R.string.msg_confirm_close_session)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.action_close_session, (dialog, which) -> {
-                session.finishIfRunning();
                 if (mTermuxTerminalSessionActivityClient != null)
-                    mTermuxTerminalSessionActivityClient.removeFinishedSession(session);
+                    mTermuxTerminalSessionActivityClient.closeSession(session);
             })
             .show();
     }
@@ -2092,21 +2098,25 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         mTaskMonitorRefreshPending = true;
         mTaskMonitorHandler.postDelayed(() -> {
             mTaskMonitorRefreshPending = false;
-            refreshTaskMonitor();
+            if (refreshTaskMonitor()) {
+                mTaskMonitorHandler.removeCallbacks(mTaskMonitorTicker);
+                if (mIsVisible) mTaskMonitorHandler.postDelayed(mTaskMonitorTicker, 1000L);
+            }
         }, 250L);
     }
 
     private void startTaskMonitorTicker() {
         mTaskMonitorHandler.removeCallbacks(mTaskMonitorTicker);
-        refreshTaskMonitor();
-        if (mIsVisible) mTaskMonitorHandler.postDelayed(mTaskMonitorTicker, 1000L);
+        if (mIsVisible && refreshTaskMonitor())
+            mTaskMonitorHandler.postDelayed(mTaskMonitorTicker, 1000L);
     }
 
-    public void refreshTaskMonitor() {
-        if (mTaskStatusPanel == null) return;
+    /** @return true when a task panel is displayed for the current session. */
+    public boolean refreshTaskMonitor() {
+        if (mTaskStatusPanel == null) return false;
         if (isLandscapeMode()) {
             mTaskStatusPanel.setVisibility(View.GONE);
-            return;
+            return false;
         }
         TerminalSession session = getCurrentSession();
         TerminalTaskMonitor.Snapshot snapshot = TerminalTaskMonitor.snapshot(session, true);
@@ -2114,7 +2124,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         if (snapshot == null || !snapshot.shouldDisplay(now)) {
             mTaskStatusPanel.setVisibility(View.GONE);
-            return;
+            return false;
         }
 
         mTaskStatusPanel.setVisibility(View.VISIBLE);
@@ -2167,6 +2177,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             }
             mTaskStatusDot.setTextColor(ContextCompat.getColor(this, colorRes));
         }
+        return true;
     }
 
     private String taskHealthLabel(TerminalTaskMonitor.Snapshot snapshot) {
@@ -3038,6 +3049,10 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
 
     public void termuxSessionListNotifyUpdated() {
+        // If the displayed session was just removed (exit/close), select a valid
+        // neighbour before rebuilding the session row so no blank/dead screen remains.
+        if (mTermuxTerminalSessionActivityClient != null)
+            mTermuxTerminalSessionActivityClient.ensureCurrentSessionValid();
         if (mTermuxSessionListViewController != null)
             mTermuxSessionListViewController.notifyDataSetChanged();
         updateSessionTabs();
